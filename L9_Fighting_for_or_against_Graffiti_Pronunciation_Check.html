@@ -346,7 +346,8 @@ function getRec(){
       if(alts.length){session.alts=alts;if(r.isFinal){session.final=true;try{rec.stop()}catch(_){}}}
     }
   };
-  rec.onerror=e=>{if(session)session.err=e.error};
+  rec.onerror=e=>{if(session){session.err=e.error;session.ev.push('error:'+e.error)}};
+  ['start','audiostart','soundstart','speechstart','speechend','audioend','nomatch'].forEach(n=>{rec['on'+n]=()=>{if(session)session.ev.push(n)}});
   rec.onend=()=>{clearTimeout(timer);const s=session;session=null;listening=false;micIdle();if(s)finish(s)};
   return rec;
 }
@@ -355,30 +356,29 @@ function listen(i){
   if(!SR){S.srBroken=true;S.srError='unsupported';fb('bad','這個瀏覽器不支援語音辨識。','Android 請用 Chrome，iPhone 請用 Safari。也可以先用下面的「自評」完成。');showSelf(i);return}
   if(audio){try{audio.pause();audio.removeAttribute('src');audio.load()}catch(e){}audio=null}
   try{getRec()}catch(e){S.srBroken=true;fb('bad','無法啟動語音辨識。','請改用下面的「自評」完成。');showSelf(i);return}
-  session={i,alts:null,final:false,err:''};listening=true;
+  session={i,alts:null,final:false,err:'',ev:[]};listening=true;
   const mic=$('bMic');mic.classList.add('on');mic.innerHTML=ICON.mic+'Listening… 請說';
   $('fbk').innerHTML='';
   timer=setTimeout(()=>{try{rec.stop()}catch(e){}},7000);
-  setTimeout(()=>{
-    if(!session)return;
-    try{rec.start()}catch(e){
-      try{rec.abort()}catch(_){}
-      setTimeout(()=>{if(!session)return;try{rec.start()}catch(e2){session=null;listening=false;clearTimeout(timer);micIdle();fb('bad','麥克風啟動失敗。','請再按一次「唸唸看」；若一直失敗，請重新整理頁面。')}},350);
-    }
-  },250);
+  try{rec.start()}catch(e){
+    try{rec.abort()}catch(_){}
+    session=null;listening=false;clearTimeout(timer);micIdle();
+    fb('bad','麥克風還在準備中。','請再按一次「唸唸看」。');
+  }
 }
 function finish(s){
   const i=s.i;if(S.queue[S.pos]!==i||$('practice').hidden)return;
   if(s.alts&&s.alts.length){evaluate(i,s.alts);return}
+  const diag='（診斷：'+(s.ev.join(' → ')||'無事件')+'）';
   const err=s.err;
-  if(!err||err==='no-speech'||err==='aborted'){fb('bad','沒有收到你的聲音。','按下「唸唸看」、看到 Listening 後再清楚地說，說完稍等一下。');return}
+  if(!err||err==='no-speech'||err==='aborted'){fb('bad','沒有收到你的聲音。','按下「唸唸看」、看到 Listening 後再清楚地說，說完稍等一下。'+diag);return}
   S.srError=err;
   if(err==='not-allowed'||err==='service-not-allowed'||err==='audio-capture'){
     S.srBroken=true;
     fb('bad',err==='service-not-allowed'?'語音辨識被關閉了。':'麥克風沒有開啟。',env.device==='iPhone/iPad'?'iPhone：設定 → 一般 → 鍵盤 → 啟用聽寫；並允許 Safari 使用麥克風。現在可以先用「自評」完成。':'請允許這個網頁使用麥克風，或先用「自評」完成。');
     showSelf(i);
   }else if(err==='network'){fb('bad','網路連不上辨識服務。','請確認有連上網路再試；也可以先用「自評」。');showSelf(i)}
-  else fb('bad','辨識發生問題：'+err,'請再試一次，或先用「自評」。');
+  else fb('bad','辨識發生問題：'+err,'請再試一次，或先用「自評」。'+diag);
 }
 function evaluate(i,alts){
   const it=S.items[i];it.attempts++;S.tries++;it.heard.push(alts[0]||'');
