@@ -68,7 +68,8 @@ main{padding:22px 0 60px}
       <li>用 <b>Chrome</b>（Android）或 <b>Safari</b>（iPhone）開啟本頁。</li>
       <li>iPhone 請先開啟「聽寫」：設定 → 一般 → 鍵盤 → 啟用聽寫。</li>
       <li>手機要能上網；關掉靜音、音量調大。</li>
-      <li>第一次按「唸唸看」時，請按「允許」使用麥克風。</li>
+      <li>按「唸唸看」時請按「允許」使用麥克風。iPhone 每唸一次頁面會自動重新整理一下，這是正常的。</li>
+      <li>iPhone 若一直跳出麥克風詢問：設定 → App → Safari → 麥克風 → 選「允許」。</li>
     </ul>
     <form id="idform" novalidate style="margin-top:16px">
       <div class="idgrid">
@@ -285,6 +286,9 @@ const env={
   device:/iPhone|iPad/.test(navigator.userAgent)?'iPhone/iPad':/Android/.test(navigator.userAgent)?'Android':'Computer',
   browser:/CriOS/.test(navigator.userAgent)?'Chrome(iOS)':/Line\//i.test(navigator.userAgent)?'LINE':/FBAN|FBAV|Instagram/.test(navigator.userAgent)?'In-app':/Edg\//.test(navigator.userAgent)?'Edge':/Chrome\//.test(navigator.userAgent)?'Chrome':/Safari\//.test(navigator.userAgent)?'Safari':'Other'};
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+/* iOS 27 WebKit bug: only the first recognition in a tab hears audio, so on iOS we reload after each attempt (state kept in sessionStorage) */
+const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const STORE='l9pron_state';
 
 /* ---------- audio (Web Audio, so playback does not fight the microphone on iPhone) ---------- */
 let actx=null,src=null,audio=null;const bufs={};
@@ -314,7 +318,7 @@ function dots(){
     return `<i class="${cur?'cur':c}" title="${esc(it.word)}"></i>`}).join('');
 }
 function render(){
-  const i=S.queue[S.pos],x=W[i],it=S.items[i];S.tries=0;
+  const i=S.queue[S.pos],x=W[i],it=S.items[i];S.tries=0;S.lastFb=null;S.lastNav=null;
   $('pLabel').textContent=`Word ${S.pos+1} / ${S.queue.length}`;
   $('pRound').textContent=S.round===1?'Round 1':'Retry round 補練';
   dots();
@@ -338,14 +342,14 @@ function render(){
   $('bMic').onclick=()=>listen(i);
   if(S.srBroken)showSelf(i);
 }
-function nav(i,label,skip){
+function nav(i,label,skip){S.lastNav=[label,!!skip];
   $('navRow').innerHTML=`<button class="btn ${skip?'ghost':''}" id="bNext">${label}</button>`;
   $('bNext').onclick=next;$('bNext').focus();
 }
 let rec=null,listening=false,timer=0,session=null;
 /* iPhone/LINE/Android behave differently; if a mode is cut off before hearing anything, the next tap uses the next mode */
 const MODES=[{fresh:true,interim:false},{fresh:false,interim:false},{fresh:true,interim:true}];
-let mode=0;
+let mode=IOS?2:0;
 function micIdle(){const m=$('bMic');if(m){m.classList.remove('on');m.innerHTML=ICON.mic+'唸唸看 Say it'}}
 function makeRec(){
   const m=MODES[mode];
@@ -361,7 +365,7 @@ function makeRec(){
   };
   r.onerror=e=>{if(session){session.err=e.error;session.ev.push('error:'+e.error)}};
   ['start','audiostart','soundstart','speechstart','speechend','audioend','nomatch'].forEach(n=>{r['on'+n]=()=>{if(session)session.ev.push(n)}});
-  r.onend=()=>{clearTimeout(timer);const s=session;session=null;listening=false;micIdle();if(s)finish(s)};
+  r.onend=()=>{clearTimeout(timer);const s=session;session=null;listening=false;micIdle();if(s){finish(s);if(IOS&&!$('practice').hidden)saveAndReload()}};
   rec=r;return r;
 }
 function listen(i){
@@ -386,7 +390,7 @@ function finish(s){
   const diag='（診斷：'+(s.ev.join(' → ')||'無事件')+'）';
   const err=s.err;
   const heardNothing=!s.ev.some(e=>e==='soundstart'||e==='speechstart');
-  if((err==='aborted'||!err)&&heardNothing&&mode<MODES.length-1){mode++;S.srMode=mode;fb('bad','收音被中斷了，已自動調整。','請再按一次「唸唸看」。'+diag);return}
+  if(!IOS&&(err==='aborted'||!err)&&heardNothing&&mode<MODES.length-1){mode++;S.srMode=mode;fb('bad','收音被中斷了，已自動調整。','請再按一次「唸唸看」。'+diag);return}
   if(!err||err==='no-speech'||err==='aborted'){fb('bad','沒有收到你的聲音。','按下「唸唸看」、看到 Listening 後再清楚地說，說完稍等一下。'+diag);return}
   S.srError=err;
   if(err==='not-allowed'||err==='service-not-allowed'||err==='audio-capture'){
@@ -409,7 +413,28 @@ function evaluate(i,alts){
   }
   $('tries').textContent=`第 ${S.tries} / ${MAX_TRIES} 次`;
 }
-function fb(kind,main,sub){$('fbk').innerHTML=`<div class="fbk ${kind}">${esc(main)}${sub?`<small>${esc(sub)}</small>`:''}</div>`}
+
+function saveAndReload(){
+  try{sessionStorage.setItem(STORE,JSON.stringify({v:1,at:Date.now(),ident,S,mode,playAgain}))}catch(e){return}
+  const m=$('bMic');if(m){m.disabled=true;m.innerHTML=ICON.mic+'準備下一次收音…'}
+  setTimeout(()=>location.reload(),350);
+}
+function clearSaved(){try{sessionStorage.removeItem(STORE)}catch(e){}}
+function restore(){
+  let d=null;try{d=JSON.parse(sessionStorage.getItem(STORE)||'null')}catch(e){}
+  if(!d||d.v!==1||Date.now()-d.at>45*60*1000){clearSaved();return false}
+  Object.assign(ident,d.ident);S=d.S;mode=d.mode;playAgain=d.playAgain||0;
+  $('idform').hidden=true;
+  const p=document.createElement('p');p.style.cssText='margin:12px 0 0;font-weight:700';p.textContent=`${ident.className} 班 ${ident.seatNumber} 號 ${ident.studentName} — Let’s go!`;$('startPanel').appendChild(p);
+  $('practice').hidden=false;
+  const lf=S.lastFb,ln=S.lastNav,tr=S.tries;render();S.tries=tr;
+  if(tr>0)$('tries').textContent=`第 ${tr} / ${MAX_TRIES} 次`;
+  if(lf)fb(lf[0],lf[1],lf[2]);
+  if(ln)nav(S.queue[S.pos],ln[0],ln[1]);
+  setTimeout(()=>$('practice').scrollIntoView({block:'start'}),50);
+  return true;
+}
+function fb(kind,main,sub){S.lastFb=[kind,main,sub||''];$('fbk').innerHTML=`<div class="fbk ${kind}">${esc(main)}${sub?`<small>${esc(sub)}</small>`:''}</div>`}
 function showSelf(i){
   if($('selfBox').innerHTML)return;
   $('selfBox').innerHTML=`<div class="self"><b class="zh">自評（辨識無法使用時）</b><p class="brief" style="margin:4px 0 10px">聽標準音，跟著唸，再誠實選一個：</p>
@@ -425,6 +450,7 @@ function next(){
 }
 const failedIdx=()=>S.items.map((it,i)=>(!it.passed&&!it.selfRated)?i:-1).filter(i=>i>=0);
 function endRound(){
+  clearSaved();
   $('practice').hidden=true;dots();
   const f=failedIdx();
   if(S.round===1&&f.length){
@@ -524,7 +550,7 @@ $('pngClose').addEventListener('click',()=>$('pngModal').hidden=true);
 
 /* ---------- start / again ---------- */
 function begin(){
-  resetState();buildReflect();
+  clearSaved();resetState();buildReflect();
   ['roundEnd','reflect','reportWrap'].forEach(id=>$(id).hidden=true);
   const b=$('submitBtn');b.disabled=false;b.textContent='Send to my teacher 送出資料給老師';$('submitStatus').textContent='';
   $('practice').hidden=false;render();$('practice').scrollIntoView({behavior:'smooth',block:'start'});
@@ -602,6 +628,7 @@ function renderDash(rows){
 }
 
 buildReflect();
+restore();
 $('jsCheck').style.display='none';
 }
 </script>
