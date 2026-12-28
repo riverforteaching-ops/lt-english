@@ -66,10 +66,9 @@ main{padding:22px 0 60px}
     <h2>Before you start 開始前檢查</h2>
     <ul class="checks zh">
       <li>用 <b>Chrome</b>（Android）或 <b>Safari</b>（iPhone）開啟本頁。</li>
-      <li>iPhone 請先開啟「聽寫」：設定 → 一般 → 鍵盤 → 啟用聽寫。</li>
-      <li>手機要能上網；關掉靜音、音量調大。</li>
-      <li>按「唸唸看」時請按「允許」使用麥克風。iPhone 每唸一次頁面會自動重新整理一下，這是正常的。</li>
-      <li>iPhone 若一直跳出麥克風詢問：設定 → App → Safari → 麥克風 → 選「允許」。</li>
+            <li>手機要能上網；關掉靜音、音量調大。</li>
+      <li>第一次使用麥克風時，請按「允許」。</li>
+      <li><b>iPhone</b> 目前因 iOS 系統問題無法連續自動辨識，會改成「錄音 → 和標準音比一比 → 自評」。</li>
     </ul>
     <form id="idform" novalidate style="margin-top:16px">
       <div class="idgrid">
@@ -99,6 +98,7 @@ main{padding:22px 0 60px}
 .ctrl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
 .ctrl .btn{display:flex;align-items:center;justify-content:center;gap:8px}
 .ctrl svg{width:22px;height:22px;flex:none}
+.self .btn{display:inline-flex;align-items:center;gap:8px}.self .btn svg{width:22px;height:22px;flex:none}
 .mic{grid-column:1/-1;min-height:72px;font-size:20px;background:var(--red);color:#fff}
 .mic.on{animation:pulse 1s infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(213,43,30,.55)}100%{box-shadow:0 0 0 16px rgba(213,43,30,0)}}
@@ -223,12 +223,13 @@ main{padding:22px 0 60px}
       <div class="charts">
         <div class="cbox wide"><h3>各字通過率（由低到高）</h3><p class="q">哪幾個字要在課堂上帶唸？（只計算有用辨識唸過的學生）</p><div class="cwrap"><canvas id="chWord"></canvas></div><p class="cnote" id="chWordN" hidden>資料不足</p></div>
         <div class="cbox"><h3>最常被聽成的字（前 10）</h3><p class="q">問題出在哪個音？（目標字 → 被聽成）</p><div class="cwrap"><canvas id="chMis"></canvas></div><p class="cnote" id="chMisN" hidden>資料不足</p></div>
-        <div class="cbox"><h3>通過數分布（/21）</h3><p class="q">哪些學生需要個別指導？</p><div class="cwrap"><canvas id="chDist"></canvas></div><p class="cnote" id="chDistN" hidden>資料不足</p></div>
+        <div class="cbox"><h3>iPhone 錄音自評：「還不太像」最多的字</h3><p class="q">用 iPhone 的學生自己覺得哪些字沒把握？（人數）</p><div class="cwrap"><canvas id="chUns"></canvas></div><p class="cnote" id="chUnsN" hidden>資料不足</p></div>
+        <div class="cbox"><h3>通過數分布（/21，自動辨識）</h3><p class="q">哪些學生需要個別指導？</p><div class="cwrap"><canvas id="chDist"></canvas></div><p class="cnote" id="chDistN" hidden>資料不足</p></div>
       </div>
       <h2 style="font-size:22px;margin-bottom:10px">Student Response Wall · 最難唸的字與原因</h2>
       <div id="wall"></div>
       <h2 style="font-size:22px;margin:22px 0 10px">個別學生（依通過數由低到高）</h2>
-      <div class="scroll"><table class="stbl"><thead><tr><th>班級-座號</th><th>姓名</th><th>通過</th><th>一次過</th><th>時間</th><th>沒過的字</th></tr></thead><tbody id="stu"></tbody></table></div>
+      <div class="scroll"><table class="stbl"><thead><tr><th>班級-座號</th><th>姓名</th><th>方式</th><th>通過／自評清楚</th><th>一次過</th><th>時間</th><th>沒過的字</th></tr></thead><tbody id="stu"></tbody></table></div>
     </div>
   </div>
 </section>
@@ -278,7 +279,7 @@ const ICON={spk:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l
 const ident={className:'',seatNumber:'',studentName:''};
 let S,playAgain=0;
 function resetState(){
-  S={items:W.map(x=>({word:x.w,attempts:0,passed:false,passTry:0,passRound:0,heard:[],listens:0,selfRated:false,selfResult:''})),
+  S={items:W.map(x=>({word:x.w,attempts:0,passed:false,passTry:0,passRound:0,heard:[],listens:0,selfRated:false,selfResult:'',recordings:0})),
      round:1,queue:W.map((_,i)=>i),pos:0,tries:0,t0:Date.now(),srBroken:false,srError:'',confidence:0,hardWord:'',hardReason:'',submitted:false};
 }
 resetState();
@@ -289,6 +290,8 @@ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 /* iOS 27 WebKit bug: only the first recognition in a tab hears audio, so on iOS we reload after each attempt (state kept in sessionStorage) */
 const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const STORE='l9pron_state';
+/* iPhone: record & compare + self-check (iOS 27 bug blocks repeated recognition). #record / #auto in the URL forces a mode for testing */
+const RECMODE=location.hash==='#record'||(IOS&&location.hash!=='#auto');
 
 /* ---------- audio (Web Audio, so playback does not fight the microphone on iPhone) ---------- */
 let actx=null,src=null,audio=null;const bufs={};
@@ -331,14 +334,15 @@ function render(){
     <div class="ctrl">
       <button class="btn" id="bPlay">${ICON.spk}標準音</button>
       <button class="btn ghost" id="bSlow">${ICON.spk}慢速</button>
-      <button class="btn mic" id="bMic">${ICON.mic}唸唸看 Say it</button>
+      ${RECMODE?`<button class="btn mic" id="bRec">${ICON.mic}錄音 Record</button>`:`<button class="btn mic" id="bMic">${ICON.mic}唸唸看 Say it</button>`}
     </div>
-    <div class="tries" id="tries">${S.round===2?`之前試過 ${it.attempts} 次。`:''}先聽標準音，再按「唸唸看」。</div>
+    <div class="tries" id="tries">${RECMODE?'先聽標準音 → 按「錄音」跟著唸 → 和標準音比一比。':`${S.round===2?`之前試過 ${it.attempts} 次。`:''}先聽標準音，再按「唸唸看」。`}</div>
     <div id="fbk"></div>
     <div id="selfBox"></div>
     <div class="row" id="navRow"></div>`;
   $('bPlay').onclick=()=>play(i,false);
   $('bSlow').onclick=()=>play(i,true);
+  if(RECMODE){$('bRec').onclick=()=>recToggle(i);return}
   $('bMic').onclick=()=>listen(i);
   if(S.srBroken)showSelf(i);
 }
@@ -365,7 +369,7 @@ function makeRec(){
   };
   r.onerror=e=>{if(session){session.err=e.error;session.ev.push('error:'+e.error)}};
   ['start','audiostart','soundstart','speechstart','speechend','audioend','nomatch'].forEach(n=>{r['on'+n]=()=>{if(session)session.ev.push(n)}});
-  r.onend=()=>{clearTimeout(timer);const s=session;session=null;listening=false;micIdle();if(s){finish(s);if(IOS&&!$('practice').hidden)saveAndReload()}};
+  r.onend=()=>{clearTimeout(timer);const s=session;session=null;listening=false;micIdle();if(s)finish(s)};
   rec=r;return r;
 }
 function listen(i){
@@ -435,6 +439,42 @@ function restore(){
   return true;
 }
 function fb(kind,main,sub){S.lastFb=[kind,main,sub||''];$('fbk').innerHTML=`<div class="fbk ${kind}">${esc(main)}${sub?`<small>${esc(sub)}</small>`:''}</div>`}
+
+/* ---------- iPhone: record & compare ---------- */
+let stream=null,mr=null,chunks=[],myUrl=null,recording=false,recTimer=0,myAudio=null;
+function recIdle(){const b=$('bRec');if(b){b.classList.remove('on');b.innerHTML=ICON.mic+'再錄一次 Record again'}}
+function recToggle(i){
+  if(recording){try{mr.stop()}catch(e){}return}
+  stopAudio();if(myAudio)try{myAudio.pause()}catch(e){}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!window.MediaRecorder){fb('bad','這個瀏覽器不能錄音。','請聽標準音跟著唸，再用下面的「自評」。');showSelf(i);return}
+  const b=$('bRec');b.classList.add('on');b.innerHTML=ICON.mic+'準備中…';
+  const go=st=>{
+    try{const mt=MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported('audio/mp4')?{mimeType:'audio/mp4'}:undefined;mr=new MediaRecorder(st,mt)}catch(e){recIdle();fb('bad','無法開始錄音。','請聽標準音跟著唸，再用下面的「自評」。');showSelf(i);return}
+    chunks=[];mr.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+    mr.onstop=()=>{clearTimeout(recTimer);recording=false;recIdle();
+      if(S.queue[S.pos]!==i)return;
+      const blob=new Blob(chunks,{type:(mr&&mr.mimeType)||'audio/mp4'});
+      if(myUrl)try{URL.revokeObjectURL(myUrl)}catch(e){}
+      myUrl=URL.createObjectURL(blob);S.items[i].recordings++;
+      showCompare(i);playMine();};
+    mr.start();recording=true;b.innerHTML=ICON.mic+'錄音中… 說完按這裡停止';
+    recTimer=setTimeout(()=>{try{mr.stop()}catch(e){}},5000);
+  };
+  if(stream&&stream.active){go(stream);return}
+  navigator.mediaDevices.getUserMedia({audio:true}).then(st=>{stream=st;go(st)}).catch(()=>{recIdle();fb('bad','麥克風沒有開啟。','請允許 Safari 使用麥克風（設定 → App → Safari → 麥克風）；現在可以先聽標準音跟著唸，再用下面的「自評」。');showSelf(i)});
+}
+function playMine(){if(!myUrl)return;stopAudio();try{if(myAudio)myAudio.pause();myAudio=new Audio(myUrl);const p=myAudio.play();if(p&&p.catch)p.catch(()=>{})}catch(e){}}
+function showCompare(i){
+  $('fbk').innerHTML='';
+  $('selfBox').innerHTML=`<div class="self"><b class="zh">比一比 Compare</b>
+    <p class="brief" style="margin:4px 0 10px">輪流按「標準音」和「播放我的錄音」。注意紅色重音節有沒有唸得比較重、比較長，再誠實選一個：</p>
+    <div class="row" style="margin:0 0 10px"><button class="btn ghost" id="bMine">${ICON.spk}播放我的錄音</button></div>
+    <div class="row" style="margin:0"><button class="btn" id="sOk">很像，清楚 ✓</button><button class="btn ghost" id="sNo">還不太像</button></div></div>`;
+  $('bMine').onclick=playMine;
+  const done=r=>{const it=S.items[i];it.selfRated=true;it.selfResult=r;if(myAudio)try{myAudio.pause()}catch(e){};next()};
+  $('sOk').onclick=()=>done('clear');$('sNo').onclick=()=>done('unsure');
+  $('tries').textContent=`已錄 ${S.items[i].recordings} 次，可以再錄一次。`;
+}
 function showSelf(i){
   if($('selfBox').innerHTML)return;
   $('selfBox').innerHTML=`<div class="self"><b class="zh">自評（辨識無法使用時）</b><p class="brief" style="margin:4px 0 10px">聽標準音，跟著唸，再誠實選一個：</p>
@@ -443,7 +483,7 @@ function showSelf(i){
   $('sOk').onclick=()=>go('clear');$('sNo').onclick=()=>go('unsure');
 }
 function next(){
-  stopAudio();
+  stopAudio();if(recording)try{mr.onstop=null;mr.stop();recording=false;clearTimeout(recTimer)}catch(e){};if(myAudio)try{myAudio.pause()}catch(e){};
   if(listening){session=null;listening=false;clearTimeout(timer);try{rec.abort()}catch(e){}}
   if(S.pos<S.queue.length-1){S.pos++;render();window.scrollTo({top:$('practice').offsetTop-10,behavior:'smooth'});return}
   endRound();
@@ -492,24 +532,28 @@ function stats(){
     avgAttempts:att.length?+(att.reduce((a,x)=>a+x.attempts,0)/att.length).toFixed(2):0,
     retryRoundPassed:its.filter(x=>x.passed&&x.passRound===2).length,
     selfRatedCount:its.filter(x=>x.selfRated).length,
+    selfClearCount:its.filter(x=>x.selfResult==='clear').length,
+    recordings:its.reduce((a,x)=>a+(x.recordings||0),0),
+    checkMode:RECMODE?'record':'auto',
     duration:Math.round((Date.now()-S.t0)/1000)};
 }
 const mishearings=()=>{const out=[];S.items.forEach(it=>{const seen=new Set();it.heard.forEach(h=>{const n=norm(h);if(n&&n!==norm(it.word)&&!seen.has(n)&&!isMatch([h],it.word)){seen.add(n);out.push(`${it.word} → ${n}`)}})});return out};
-const weakWords=()=>S.items.filter(x=>!x.passed).map(x=>x.word);
+const weakWords=()=>S.items.filter(x=>!x.passed&&x.selfResult!=='clear').map(x=>x.word);
 const hardText=()=>{const n=$('hardNote').value.trim();return `${S.hardWord}｜${S.hardReason}${n?'｜'+n:''}`};
 let T=null;
 function buildReport(){
   T=stats();const mis=mishearings();
-  const cls=it=>it.passed?(it.passRound===1&&it.passTry===1?'g':'a'):it.selfRated?'s':'r';
-  const msg=T.passCount===21?'Loud and clear! The wall heard every word.':T.passCount>=18?'Loud and clear! The wall heard almost every word.':T.passCount>=12?'Good work — a few words need more practice.':'Keep going — listen to the model again and focus on the red syllables.';
+  const cls=it=>RECMODE?(it.selfResult==='clear'?'g':'a'):it.passed?(it.passRound===1&&it.passTry===1?'g':'a'):it.selfRated?'s':'r';
+  const main=RECMODE?T.selfClearCount:T.passCount;
+  const msg=RECMODE?(main>=18?'Great job! You compared every word with the model.':'Good start — replay the model for the words marked yellow.'):T.passCount===21?'Loud and clear! The wall heard every word.':T.passCount>=18?'Loud and clear! The wall heard almost every word.':T.passCount>=12?'Good work — a few words need more practice.':'Keep going — listen to the model again and focus on the red syllables.';
   $('rc').innerHTML=`
     <div class="rc-top"><p style="font-weight:700">Learning Report · Lesson 9 Pronunciation Check</p>
-      <h2>Say it. Own it.</h2><div class="rc-score">${T.passCount} / 21</div><p style="margin-top:8px">${esc(msg)}</p>
-      <div class="rc-meta"><span>班級 ${esc(ident.className)}</span><span>座號 ${esc(ident.seatNumber)}</span><span>姓名 ${esc(ident.studentName)}</span><span>一次就過 ${T.firstTryCount}</span><span>作答時間 ${mmss(T.duration)}</span><span>${new Date().toLocaleString('zh-TW',{hour12:false})}</span></div></div>
+      <h2>Say it. Own it.</h2><div class="rc-score">${main} / 21</div>${RECMODE?'<p style="margin-top:4px">錄音比對・自評「很像、清楚」的字數</p>':''}<p style="margin-top:8px">${esc(msg)}</p>
+      <div class="rc-meta"><span>班級 ${esc(ident.className)}</span><span>座號 ${esc(ident.seatNumber)}</span><span>姓名 ${esc(ident.studentName)}</span>${RECMODE?`<span>錄音 ${T.recordings} 次</span>`:`<span>一次就過 ${T.firstTryCount}</span>`}<span>作答時間 ${mmss(T.duration)}</span><span>${new Date().toLocaleString('zh-TW',{hour12:false})}</span></div></div>
     <div class="rc-body">
       <div><h3>My 21 words 我的 21 個字</h3><div class="wt">${S.items.map(it=>`<span class="w ${cls(it)}">${esc(it.word)}</span>`).join('')}</div>
-        <p class="legend">綠＝一次就過　黃＝多試幾次才過　紅＝還沒過　灰＝自評（${T.selfRatedCount} 個）· 平均嘗試 ${T.avgAttempts} 次 · 補練通過 ${T.retryRoundPassed} 個</p></div>
-      <div><h3>Heard as 被聽成</h3><div class="wt">${mis.length?mis.map(m=>`<span class="w r">${esc(m)}</span>`).join(''):'<span class="w g">沒有被聽成別的字</span>'}</div></div>
+        <p class="legend">${RECMODE?'綠＝自評很像、清楚　黃＝自評還不太像（iPhone：錄音比對模式）':`綠＝一次就過　黃＝多試幾次才過　紅＝還沒過　灰＝自評（${T.selfRatedCount} 個）· 平均嘗試 ${T.avgAttempts} 次 · 補練通過 ${T.retryRoundPassed} 個`}</p></div>
+      ${RECMODE?'':`<div><h3>Heard as 被聽成</h3><div class="wt">${mis.length?mis.map(m=>`<span class="w r">${esc(m)}</span>`).join(''):'<span class="w g">沒有被聽成別的字</span>'}</div></div>`}
       <div><h3>My reflection 我的反思</h3><p class="rc-small">最難唸的字與原因</p><p class="rc-quote">${esc(hardText())}</p><p class="rc-small" style="margin-top:10px">自評信心：<b style="color:#15171c">${S.confidence} / 5</b></p></div>
     </div>`;
   $('reportWrap').hidden=false;
@@ -524,7 +568,7 @@ function buildPayload(){
   return {sourceTitle:getActivityTitle(),className:ident.className,seatNumber:ident.seatNumber,studentName:ident.studentName,
     score:t.passCount,maxScore:21,accuracy:t.passRate,passCount:t.passCount,passRate:t.passRate,firstTryCount:t.firstTryCount,avgAttempts:t.avgAttempts,
     duration:t.duration,retryCount:playAgain,retryRoundPassed:t.retryRoundPassed,selfRatedCount:t.selfRatedCount,
-    items:S.items,mishearings:mishearings(),weakWords:weakWords(),srError:S.srError,srMode:mode,device:env.device,browser:env.browser,
+    items:S.items,mishearings:mishearings(),weakWords:weakWords(),srError:S.srError,srMode:mode,checkMode:t.checkMode,selfClearCount:t.selfClearCount,recordings:t.recordings,device:env.device,browser:env.browser,
     confidence:S.confidence,hardestWord:S.hardWord,hardestReason:S.hardReason,reflectionHardest:h,textResponses:{hardest:h}};
 }
 $('submitBtn').addEventListener('click',()=>{
@@ -606,10 +650,12 @@ const barCfg=(labels,data,color,opt={})=>({type:'bar',data:{labels,datasets:[{da
   options:Object.assign({responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{autoSkip:false}},y:{beginAtZero:true,ticks:{autoSkip:false}}}},opt)});
 function renderDash(rows){
   const n=rows.length;
-  const pc=rows.map(r=>num(r.passCount??r.score)),pr=rows.map(r=>num(r.passRate??r.accuracy)),
-        ft=rows.map(r=>{const v=num(r.firstTryCount);return v===null?null:v/21*100}),aa=rows.map(r=>num(r.avgAttempts)),du=rows.map(r=>num(r.duration));
+  const autoR=rows.filter(r=>r.checkMode!=='record');
+  const pc=rows.map(r=>num(r.passCount??r.score)),pr=autoR.map(r=>num(r.passRate??r.accuracy)),
+        ft=autoR.map(r=>{const v=num(r.firstTryCount);return v===null?null:v/21*100}),aa=autoR.map(r=>num(r.avgAttempts)),du=rows.map(r=>num(r.duration));
   const f=(v,d=1)=>v===null?'—':v.toFixed(d);
-  $('kpis').innerHTML=[['提交人數',String(n)],['平均通過率',avg(pr)===null?'—':f(avg(pr),0)+'%'],['一次通過率',avg(ft)===null?'—':f(avg(ft),0)+'%'],['平均嘗試次數',f(avg(aa),2)],['平均作答時間',avg(du)===null?'—':mmss(avg(du))]]
+  const nRec=rows.filter(r=>r.checkMode==='record').length;
+  $('kpis').innerHTML=[['提交人數（自動／錄音）',`${n-nRec}／${nRec}`],['平均通過率（自動）',avg(pr)===null?'—':f(avg(pr),0)+'%'],['一次通過率（自動）',avg(ft)===null?'—':f(avg(ft),0)+'%'],['平均嘗試次數',f(avg(aa),2)],['平均作答時間',avg(du)===null?'—':mmss(avg(du))]]
     .map(k=>`<div class="kpi"><small>${k[0]}</small><b>${esc(k[1])}</b></div>`).join('');
   const per={};W.forEach(x=>per[x.w]={t:0,p:0});
   rows.forEach(r=>arr(r.items).forEach(it=>{if(it&&per[it.word]&&it.attempts>0){per[it.word].t++;if(it.passed)per[it.word].p++}}));
@@ -619,12 +665,15 @@ function renderDash(rows){
   const mt=Object.entries(mc).sort((a,b)=>b[1]-a[1]).slice(0,10);
   chart('chMis',barCfg(mt.map(x=>x[0]),mt.map(x=>x[1]),'#0038a8',{indexAxis:'y',scales:{x:{beginAtZero:true,ticks:{precision:0}},y:{ticks:{autoSkip:false}}}}),mt.length>0);
   const bins=['0–5','6–10','11–15','16–18','19–21'],bc=[0,0,0,0,0];
-  pc.forEach(v=>{if(v!==null)bc[v<=5?0:v<=10?1:v<=15?2:v<=18?3:4]++});
-  chart('chDist',barCfg(bins,bc,'#3d6fd1',{scales:{y:{beginAtZero:true,ticks:{precision:0}}}}),pc.some(v=>v!==null));
+  rows.forEach((r,k)=>{const v=r.checkMode==='record'?null:pc[k];if(v!==null)bc[v<=5?0:v<=10?1:v<=15?2:v<=18?3:4]++});
+  chart('chDist',barCfg(bins,bc,'#3d6fd1',{scales:{y:{beginAtZero:true,ticks:{precision:0}}}}),bc.some(v=>v>0));
+  const uc={};rows.filter(r=>r.checkMode==='record').forEach(r=>arr(r.items).forEach(it=>{if(it&&it.selfResult==='unsure')uc[it.word]=(uc[it.word]||0)+1}));
+  const ut=Object.entries(uc).sort((a,b)=>b[1]-a[1]).slice(0,10);
+  chart('chUns',barCfg(ut.map(x=>x[0]),ut.map(x=>x[1]),'#e9a23b',{indexAxis:'y',scales:{x:{beginAtZero:true,ticks:{precision:0}},y:{ticks:{autoSkip:false}}}}),ut.length>0);
   const items=rows.filter(r=>String(r.reflectionHardest==null?'':r.reflectionHardest).trim());
   $('wall').innerHTML=items.length?items.map(r=>`<div class="wcard"><small>${esc(r.className)}-${esc(r.seatNumber)} ${esc(r.studentName)}</small>${esc(r.reflectionHardest)}</div>`).join(''):'<div class="wcard">目前無資料</div>';
   const sorted=rows.slice().sort((a,b)=>(num(a.passCount??a.score)??999)-(num(b.passCount??b.score)??999));
-  $('stu').innerHTML=sorted.map(r=>`<tr><td>${esc(r.className)}-${esc(r.seatNumber)}</td><td>${esc(r.studentName)}</td><td class="n">${num(r.passCount??r.score)??'—'}/21</td><td class="n">${num(r.firstTryCount)??'—'}</td><td class="n">${num(r.duration)===null?'—':mmss(r.duration)}</td><td>${esc(arr(r.weakWords).join(', '))||'—'}</td></tr>`).join('');
+  $('stu').innerHTML=sorted.map(r=>`<tr><td>${esc(r.className)}-${esc(r.seatNumber)}</td><td>${esc(r.studentName)}</td><td>${r.checkMode==='record'?'錄音自評':'自動辨識'}</td><td class="n">${r.checkMode==='record'?(num(r.selfClearCount)??'—'):(num(r.passCount??r.score)??'—')}/21</td><td class="n">${num(r.firstTryCount)??'—'}</td><td class="n">${num(r.duration)===null?'—':mmss(r.duration)}</td><td>${esc(arr(r.weakWords).join(', '))||'—'}</td></tr>`).join('');
 }
 
 buildReflect();
