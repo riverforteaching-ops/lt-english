@@ -289,6 +289,7 @@ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 /* ---------- audio ---------- */
 let audio=null;
 function play(i,slow){
+  if(listening){try{rec.stop()}catch(e){}}
   const it=S.items[i];it.listens++;
   try{if(audio)audio.pause();audio=new Audio('data:audio/mpeg;base64,'+CLIP[W[i].w]);audio.playbackRate=slow?.7:1;const p=audio.play();if(p&&p.catch)p.catch(()=>{})}catch(e){}
 }
@@ -333,44 +334,64 @@ function nav(i,label,skip){
   $('navRow').innerHTML=`<button class="btn ${skip?'ghost':''}" id="bNext">${label}</button>`;
   $('bNext').onclick=next;$('bNext').focus();
 }
-let rec=null,listening=false,timer=0;
-function listen(i){
-  if(listening)return;
-  if(!SR){S.srBroken=true;S.srError='unsupported';fb('bad','這個瀏覽器不支援語音辨識。','Android 請用 Chrome，iPhone 請用 Safari。也可以先用下面的「自評」完成。');showSelf(i);return}
-  if(audio)try{audio.pause()}catch(e){}
-  try{rec=new SR()}catch(e){S.srBroken=true;fb('bad','無法啟動語音辨識。','請改用下面的「自評」完成。');showSelf(i);return}
-  rec.lang='en-US';rec.maxAlternatives=5;rec.interimResults=false;rec.continuous=false;
-  let got=false;listening=true;
-  const mic=$('bMic');mic.classList.add('on');mic.innerHTML=ICON.mic+'Listening… 請說';
-  timer=setTimeout(()=>{try{rec.stop()}catch(e){}},8000);
+let rec=null,listening=false,timer=0,session=null;
+function micIdle(){const m=$('bMic');if(m){m.classList.remove('on');m.innerHTML=ICON.mic+'唸唸看 Say it'}}
+function getRec(){
+  if(rec)return rec;
+  rec=new SR();rec.lang='en-US';rec.maxAlternatives=5;rec.interimResults=true;rec.continuous=false;
   rec.onresult=e=>{
-    got=true;const alts=[...e.results[0]].map(a=>a.transcript.trim()).filter(Boolean);
-    const it=S.items[i];it.attempts++;S.tries++;it.heard.push(alts[0]||'');
-    if(isMatch(alts,W[i].w)){
-      it.passed=true;it.passTry=it.attempts;it.passRound=S.round;
-      fb('good',(S.tries===1?['Clear! 一次就過！','Perfect! 完美！','Nice! 很清楚！'][i%3]:'Got it! 這次聽懂了！'),`聽到：${alts[0]}`);
-      nav(i,S.pos<S.queue.length-1?'Next →':'Finish 完成');
-    }else{
-      const left=MAX_TRIES-S.tries;
-      fb('bad',`聽起來像「${alts[0]||'（沒聽清楚）'}」`,left>0?`再聽一次標準音，注意紅色的重音節，還可以試 ${left} 次。`:'沒關係，先跳過，最後還有補練的機會。');
-      if(left<=0)nav(i,'先跳過 Skip →',true);
+    if(!session)return;
+    for(let k=e.resultIndex;k<e.results.length;k++){
+      const r=e.results[k],alts=[...r].map(a=>a.transcript.trim()).filter(Boolean);
+      if(alts.length){session.alts=alts;if(r.isFinal){session.final=true;try{rec.stop()}catch(_){}}}
     }
-    $('tries').textContent=`第 ${S.tries} / ${MAX_TRIES} 次`;
   };
-  rec.onerror=e=>{
-    const err=e.error;
-    if(err==='no-speech'){fb('bad','沒有聽到聲音。','請靠近手機，按下按鈕後馬上說。');return}
-    if(err==='aborted')return;
-    S.srError=err;
-    if(err==='not-allowed'||err==='service-not-allowed'||err==='audio-capture'){
-      S.srBroken=true;
-      fb('bad',err==='service-not-allowed'?'語音辨識被關閉了。':'麥克風沒有開啟。',env.device==='iPhone/iPad'?'iPhone：設定 → 一般 → 鍵盤 → 啟用聽寫；並允許 Safari 使用麥克風。現在可以先用「自評」完成。':'請允許這個網頁使用麥克風，或先用「自評」完成。');
-      showSelf(i);
-    }else if(err==='network'){fb('bad','網路連不上辨識服務。','請確認有連上網路再試；也可以先用「自評」。');showSelf(i)}
-    else fb('bad','辨識發生問題：'+err,'請再試一次，或先用「自評」。');
-  };
-  rec.onend=()=>{clearTimeout(timer);listening=false;const m=$('bMic');if(m){m.classList.remove('on');m.innerHTML=ICON.mic+'唸唸看 Say it'}};
-  try{rec.start()}catch(e){listening=false;mic.classList.remove('on');mic.innerHTML=ICON.mic+'唸唸看 Say it'}
+  rec.onerror=e=>{if(session)session.err=e.error};
+  rec.onend=()=>{clearTimeout(timer);const s=session;session=null;listening=false;micIdle();if(s)finish(s)};
+  return rec;
+}
+function listen(i){
+  if(listening){try{rec.stop()}catch(e){}return}
+  if(!SR){S.srBroken=true;S.srError='unsupported';fb('bad','這個瀏覽器不支援語音辨識。','Android 請用 Chrome，iPhone 請用 Safari。也可以先用下面的「自評」完成。');showSelf(i);return}
+  if(audio){try{audio.pause();audio.removeAttribute('src');audio.load()}catch(e){}audio=null}
+  try{getRec()}catch(e){S.srBroken=true;fb('bad','無法啟動語音辨識。','請改用下面的「自評」完成。');showSelf(i);return}
+  session={i,alts:null,final:false,err:''};listening=true;
+  const mic=$('bMic');mic.classList.add('on');mic.innerHTML=ICON.mic+'Listening… 請說';
+  $('fbk').innerHTML='';
+  timer=setTimeout(()=>{try{rec.stop()}catch(e){}},7000);
+  setTimeout(()=>{
+    if(!session)return;
+    try{rec.start()}catch(e){
+      try{rec.abort()}catch(_){}
+      setTimeout(()=>{if(!session)return;try{rec.start()}catch(e2){session=null;listening=false;clearTimeout(timer);micIdle();fb('bad','麥克風啟動失敗。','請再按一次「唸唸看」；若一直失敗，請重新整理頁面。')}},350);
+    }
+  },250);
+}
+function finish(s){
+  const i=s.i;if(S.queue[S.pos]!==i||$('practice').hidden)return;
+  if(s.alts&&s.alts.length){evaluate(i,s.alts);return}
+  const err=s.err;
+  if(!err||err==='no-speech'||err==='aborted'){fb('bad','沒有收到你的聲音。','按下「唸唸看」、看到 Listening 後再清楚地說，說完稍等一下。');return}
+  S.srError=err;
+  if(err==='not-allowed'||err==='service-not-allowed'||err==='audio-capture'){
+    S.srBroken=true;
+    fb('bad',err==='service-not-allowed'?'語音辨識被關閉了。':'麥克風沒有開啟。',env.device==='iPhone/iPad'?'iPhone：設定 → 一般 → 鍵盤 → 啟用聽寫；並允許 Safari 使用麥克風。現在可以先用「自評」完成。':'請允許這個網頁使用麥克風，或先用「自評」完成。');
+    showSelf(i);
+  }else if(err==='network'){fb('bad','網路連不上辨識服務。','請確認有連上網路再試；也可以先用「自評」。');showSelf(i)}
+  else fb('bad','辨識發生問題：'+err,'請再試一次，或先用「自評」。');
+}
+function evaluate(i,alts){
+  const it=S.items[i];it.attempts++;S.tries++;it.heard.push(alts[0]||'');
+  if(isMatch(alts,W[i].w)){
+    it.passed=true;it.passTry=it.attempts;it.passRound=S.round;
+    fb('good',(S.tries===1?['Clear! 一次就過！','Perfect! 完美！','Nice! 很清楚！'][i%3]:'Got it! 這次聽懂了！'),`聽到：${alts[0]}`);
+    nav(i,S.pos<S.queue.length-1?'Next →':'Finish 完成');
+  }else{
+    const left=MAX_TRIES-S.tries;
+    fb('bad',`聽起來像「${alts[0]||'（沒聽清楚）'}」`,left>0?`再聽一次標準音，注意紅色的重音節，還可以試 ${left} 次。`:'沒關係，先跳過，最後還有補練的機會。');
+    if(left<=0)nav(i,'先跳過 Skip →',true);
+  }
+  $('tries').textContent=`第 ${S.tries} / ${MAX_TRIES} 次`;
 }
 function fb(kind,main,sub){$('fbk').innerHTML=`<div class="fbk ${kind}">${esc(main)}${sub?`<small>${esc(sub)}</small>`:''}</div>`}
 function showSelf(i){
@@ -381,7 +402,7 @@ function showSelf(i){
   $('sOk').onclick=()=>go('clear');$('sNo').onclick=()=>go('unsure');
 }
 function next(){
-  if(listening)try{rec.abort()}catch(e){}
+  if(listening){session=null;listening=false;clearTimeout(timer);try{rec.abort()}catch(e){}}
   if(S.pos<S.queue.length-1){S.pos++;render();window.scrollTo({top:$('practice').offsetTop-10,behavior:'smooth'});return}
   endRound();
 }
