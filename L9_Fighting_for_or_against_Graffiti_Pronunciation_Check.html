@@ -286,14 +286,22 @@ const env={
   browser:/CriOS/.test(navigator.userAgent)?'Chrome(iOS)':/Line\//i.test(navigator.userAgent)?'LINE':/FBAN|FBAV|Instagram/.test(navigator.userAgent)?'In-app':/Edg\//.test(navigator.userAgent)?'Edge':/Chrome\//.test(navigator.userAgent)?'Chrome':/Safari\//.test(navigator.userAgent)?'Safari':'Other'};
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 
-/* ---------- audio ---------- */
-let audio=null;
+/* ---------- audio (Web Audio, so playback does not fight the microphone on iPhone) ---------- */
+let actx=null,src=null,audio=null;const bufs={};
+function ensureCtx(){if(!actx){const AC=window.AudioContext||window.webkitAudioContext;if(AC)try{actx=new AC()}catch(e){actx=null}}return actx}
+function b64buf(b){const bin=atob(b),u=new Uint8Array(bin.length);for(let k=0;k<bin.length;k++)u[k]=bin.charCodeAt(k);return u.buffer}
+function stopAudio(){try{if(src){src.onended=null;src.stop()}}catch(e){}src=null;if(audio){try{audio.pause()}catch(e){}audio=null}}
 function play(i,slow){
-  if(listening){try{rec.stop()}catch(e){}}
-  const it=S.items[i];it.listens++;
-  try{if(audio)audio.pause();audio=new Audio('data:audio/mpeg;base64,'+CLIP[W[i].w]);audio.playbackRate=slow?.7:1;const p=audio.play();if(p&&p.catch)p.catch(()=>{})}catch(e){}
+  if(listening){try{rec.abort()}catch(e){}}
+  const it=S.items[i];it.listens++;stopAudio();
+  const w=W[i].w,ctx=ensureCtx();
+  const fallback=()=>{try{audio=new Audio('data:audio/mpeg;base64,'+CLIP[w]);audio.playbackRate=slow?.7:1;const p=audio.play();if(p&&p.catch)p.catch(()=>{})}catch(e){}};
+  if(!ctx){fallback();return}
+  const go=buf=>{try{src=ctx.createBufferSource();src.buffer=buf;src.playbackRate.value=slow?.75:1;src.connect(ctx.destination);src.start()}catch(e){fallback()}};
+  try{if(ctx.state!=='running')ctx.resume()}catch(e){}
+  if(bufs[w]){go(bufs[w]);return}
+  try{ctx.decodeAudioData(b64buf(CLIP[w]),buf=>{bufs[w]=buf;go(buf)},()=>fallback())}catch(e){fallback()}
 }
-
 /* ---------- matching ---------- */
 const norm=t=>String(t||'').toLowerCase().replace(/[’']/g,"'").replace(/[^a-z' ]/g,' ').replace(/\s+/g,' ').trim();
 function isMatch(alts,target){const t=norm(target);return alts.some(a=>{const n=norm(a);return n===t||(' '+n+' ').includes(' '+t+' ')})}
@@ -335,33 +343,39 @@ function nav(i,label,skip){
   $('bNext').onclick=next;$('bNext').focus();
 }
 let rec=null,listening=false,timer=0,session=null;
+/* iPhone/LINE/Android behave differently; if a mode is cut off before hearing anything, the next tap uses the next mode */
+const MODES=[{fresh:true,interim:false},{fresh:false,interim:false},{fresh:true,interim:true}];
+let mode=0;
 function micIdle(){const m=$('bMic');if(m){m.classList.remove('on');m.innerHTML=ICON.mic+'唸唸看 Say it'}}
-function getRec(){
-  if(rec)return rec;
-  rec=new SR();rec.lang='en-US';rec.maxAlternatives=5;rec.interimResults=true;rec.continuous=false;
-  rec.onresult=e=>{
+function makeRec(){
+  const m=MODES[mode];
+  if(rec&&!m.fresh)return rec;
+  if(rec){try{rec.onend=null;rec.onresult=null;rec.onerror=null;rec.abort()}catch(e){}}
+  const r=new SR();r.lang='en-US';r.maxAlternatives=5;r.interimResults=m.interim;r.continuous=false;
+  r.onresult=e=>{
     if(!session)return;
-    for(let k=e.resultIndex;k<e.results.length;k++){
-      const r=e.results[k],alts=[...r].map(a=>a.transcript.trim()).filter(Boolean);
-      if(alts.length){session.alts=alts;if(r.isFinal){session.final=true;try{rec.stop()}catch(_){}}}
+    for(let k=e.resultIndex||0;k<e.results.length;k++){
+      const x=e.results[k],alts=[...x].map(a=>a.transcript.trim()).filter(Boolean);
+      if(alts.length){session.alts=alts;if(x.isFinal){session.final=true;try{r.stop()}catch(_){}}}
     }
   };
-  rec.onerror=e=>{if(session){session.err=e.error;session.ev.push('error:'+e.error)}};
-  ['start','audiostart','soundstart','speechstart','speechend','audioend','nomatch'].forEach(n=>{rec['on'+n]=()=>{if(session)session.ev.push(n)}});
-  rec.onend=()=>{clearTimeout(timer);const s=session;session=null;listening=false;micIdle();if(s)finish(s)};
-  return rec;
+  r.onerror=e=>{if(session){session.err=e.error;session.ev.push('error:'+e.error)}};
+  ['start','audiostart','soundstart','speechstart','speechend','audioend','nomatch'].forEach(n=>{r['on'+n]=()=>{if(session)session.ev.push(n)}});
+  r.onend=()=>{clearTimeout(timer);const s=session;session=null;listening=false;micIdle();if(s)finish(s)};
+  rec=r;return r;
 }
 function listen(i){
   if(listening){try{rec.stop()}catch(e){}return}
   if(!SR){S.srBroken=true;S.srError='unsupported';fb('bad','這個瀏覽器不支援語音辨識。','Android 請用 Chrome，iPhone 請用 Safari。也可以先用下面的「自評」完成。');showSelf(i);return}
-  if(audio){try{audio.pause();audio.removeAttribute('src');audio.load()}catch(e){}audio=null}
-  try{getRec()}catch(e){S.srBroken=true;fb('bad','無法啟動語音辨識。','請改用下面的「自評」完成。');showSelf(i);return}
-  session={i,alts:null,final:false,err:'',ev:[]};listening=true;
+  stopAudio();
+  try{if(actx&&actx.state==='running')actx.suspend()}catch(e){}
+  let r;try{r=makeRec()}catch(e){S.srBroken=true;fb('bad','無法啟動語音辨識。','請改用下面的「自評」完成。');showSelf(i);return}
+  session={i,alts:null,final:false,err:'',ev:[],mode};listening=true;
   const mic=$('bMic');mic.classList.add('on');mic.innerHTML=ICON.mic+'Listening… 請說';
   $('fbk').innerHTML='';
-  timer=setTimeout(()=>{try{rec.stop()}catch(e){}},7000);
-  try{rec.start()}catch(e){
-    try{rec.abort()}catch(_){}
+  timer=setTimeout(()=>{try{r.stop()}catch(e){}},7000);
+  try{r.start()}catch(e){
+    try{r.abort()}catch(_){}
     session=null;listening=false;clearTimeout(timer);micIdle();
     fb('bad','麥克風還在準備中。','請再按一次「唸唸看」。');
   }
@@ -371,6 +385,8 @@ function finish(s){
   if(s.alts&&s.alts.length){evaluate(i,s.alts);return}
   const diag='（診斷：'+(s.ev.join(' → ')||'無事件')+'）';
   const err=s.err;
+  const heardNothing=!s.ev.some(e=>e==='soundstart'||e==='speechstart');
+  if((err==='aborted'||!err)&&heardNothing&&mode<MODES.length-1){mode++;S.srMode=mode;fb('bad','收音被中斷了，已自動調整。','請再按一次「唸唸看」。'+diag);return}
   if(!err||err==='no-speech'||err==='aborted'){fb('bad','沒有收到你的聲音。','按下「唸唸看」、看到 Listening 後再清楚地說，說完稍等一下。'+diag);return}
   S.srError=err;
   if(err==='not-allowed'||err==='service-not-allowed'||err==='audio-capture'){
@@ -402,6 +418,7 @@ function showSelf(i){
   $('sOk').onclick=()=>go('clear');$('sNo').onclick=()=>go('unsure');
 }
 function next(){
+  stopAudio();
   if(listening){session=null;listening=false;clearTimeout(timer);try{rec.abort()}catch(e){}}
   if(S.pos<S.queue.length-1){S.pos++;render();window.scrollTo({top:$('practice').offsetTop-10,behavior:'smooth'});return}
   endRound();
@@ -481,7 +498,7 @@ function buildPayload(){
   return {sourceTitle:getActivityTitle(),className:ident.className,seatNumber:ident.seatNumber,studentName:ident.studentName,
     score:t.passCount,maxScore:21,accuracy:t.passRate,passCount:t.passCount,passRate:t.passRate,firstTryCount:t.firstTryCount,avgAttempts:t.avgAttempts,
     duration:t.duration,retryCount:playAgain,retryRoundPassed:t.retryRoundPassed,selfRatedCount:t.selfRatedCount,
-    items:S.items,mishearings:mishearings(),weakWords:weakWords(),srError:S.srError,device:env.device,browser:env.browser,
+    items:S.items,mishearings:mishearings(),weakWords:weakWords(),srError:S.srError,srMode:mode,device:env.device,browser:env.browser,
     confidence:S.confidence,hardestWord:S.hardWord,hardestReason:S.hardReason,reflectionHardest:h,textResponses:{hardest:h}};
 }
 $('submitBtn').addEventListener('click',()=>{
@@ -520,6 +537,7 @@ $('idform').addEventListener('submit',e=>{
   if(miss.length){$('idErr').textContent='請填寫：'+miss.join('、');return}
   ident.className=c;ident.seatNumber=s;ident.studentName=n;
   try{localStorage.setItem('l9pron_id',JSON.stringify({className:c,seatNumber:s}))}catch(err){}
+  ensureCtx();try{if(actx)actx.resume()}catch(e){}
   $('idform').hidden=true;
   const p=document.createElement('p');p.style.cssText='margin:12px 0 0;font-weight:700';p.textContent=`${c} 班 ${s} 號 ${n} — Let’s go!`;$('startPanel').appendChild(p);
   begin();
